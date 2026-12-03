@@ -1,0 +1,13 @@
+# Copy to terraform.tfvars and fill in. terraform.tfvars is gitignored.
+
+# az account show --query id -o tsv
+subscription_id = "00000000-0000-0000-0000-000000000000"
+
+project_name = "devopsapp"
+location     = "westeurope"
+vm_size      = "Standard_B1s"
+
+ssh_public_key_path = "~/.ssh/id_ed25519.pub"
+
+# Your public IP: curl -s https://ifconfig.me
+admin_ip_cidr = "203.0.113.10/32"

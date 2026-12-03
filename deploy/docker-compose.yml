@@ -1,0 +1,57 @@
+# Production stack on the Azure VM. Images come from GHCR; the tag is chosen
+# by the CD pipeline through IMAGE_TAG (see scripts/deploy.sh).
+name: notes
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+    # DB is NOT published to the host: only reachable inside the compose network.
+
+  backend:
+    image: ${REGISTRY}/notes-backend:${IMAGE_TAG}
+    environment:
+      POSTGRES_HOST: db
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+      APP_VERSION: ${IMAGE_TAG}
+    depends_on:
+      db: { condition: service_healthy }
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits: { memory: 256m }
+
+  frontend:
+    image: ${REGISTRY}/notes-frontend:${IMAGE_TAG}
+    ports:
+      - "80:8080"
+    depends_on:
+      backend: { condition: service_healthy }
+    restart: unless-stopped
+
+  # Restarts containers whose HEALTHCHECK reports "unhealthy".
+  # Docker's restart policy only reacts to a process exit, not to a failed healthcheck.
+  autoheal:
+    image: willfarrell/autoheal:1.2.0
+    environment:
+      AUTOHEAL_CONTAINER_LABEL: all
+      AUTOHEAL_INTERVAL: 10
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    restart: unless-stopped
+
+volumes:
+  pgdata:

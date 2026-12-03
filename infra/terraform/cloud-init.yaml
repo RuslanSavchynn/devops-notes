@@ -1,0 +1,46 @@
+#cloud-config
+# Rendered by Terraform templatefile(): the admin user name is substituted,
+# and a doubled dollar sign escapes a literal shell variable reference.
+package_update: true
+package_upgrade: true
+
+packages:
+  - ca-certificates
+  - curl
+  - gnupg
+  - postgresql-client
+
+# Standard_B1s has 1 GiB RAM: a swap file keeps Postgres + API + nginx from OOM.
+swap:
+  filename: /swapfile
+  size: 2147483648 # 2 GiB in bytes
+
+runcmd:
+  # Docker Engine + compose plugin from Docker's official apt repo
+  # (https://docs.docker.com/engine/install/ubuntu/)
+  - install -m 0755 -d /etc/apt/keyrings
+  - curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+  - chmod a+r /etc/apt/keyrings/docker.asc
+  - |
+    . /etc/os-release
+    cat > /etc/apt/sources.list.d/docker.sources <<SRC
+    Types: deb
+    URIs: https://download.docker.com/linux/ubuntu
+    Suites: $${UBUNTU_CODENAME:-$VERSION_CODENAME}
+    Components: stable
+    Signed-By: /etc/apt/keyrings/docker.asc
+    SRC
+  - apt-get update
+  - DEBIAN_FRONTEND=noninteractive apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+  - systemctl enable --now docker
+  - usermod -aG docker ${admin_username}
+
+  # Azure CLI (used by the backup script to upload pg_dump files to Blob storage)
+  # (https://learn.microsoft.com/cli/azure/install-azure-cli-linux)
+  - curl -sL https://aka.ms/InstallAzureCLIDeb | bash
+
+  # App directory used by the CI/CD deploy step
+  - mkdir -p /opt/app
+  - chown ${admin_username}:${admin_username} /opt/app
+
+final_message: "cloud-init finished after $UPTIME seconds"

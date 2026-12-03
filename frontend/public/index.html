@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Notes</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Notes</h1>
+      <span id="status" class="badge">checking…</span>
+    </header>
+    <form id="new-note">
+      <input id="title" placeholder="Нова нотатка" maxlength="200" required>
+      <button type="submit">Додати</button>
+    </form>
+    <ul id="notes"></ul>
+    <footer>API version: <span id="version">?</span></footer>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>

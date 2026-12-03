@@ -1,0 +1,164 @@
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: "3.13"
+
+jobs:
+  # ---------------------------------------------------------------- CI
+  test:
+    name: Lint & test
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: notes
+          POSTGRES_PASSWORD: notes
+          POSTGRES_DB: notes
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U notes" --health-interval 5s
+          --health-timeout 3s --health-retries 10
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: backend/requirements-dev.txt
+      - run: pip install -r requirements-dev.txt
+      - name: Ruff (lint + format check)
+        run: ruff check . && ruff format --check .
+      - name: Pytest
+        env:
+          DATABASE_URL: postgresql://notes:notes@localhost:5432/notes
+        run: pytest -v
+
+  build:
+    name: Build, scan & push images
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      registry: ${{ steps.meta.outputs.registry }}
+    strategy:
+      matrix:
+        service: [backend, frontend]
+    steps:
+      - uses: actions/checkout@v7
+      - id: meta
+        name: Compute image name and tag
+        run: |
+          # GHCR requires lowercase names; owner may contain uppercase letters.
+          echo "registry=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
+          echo "tag=sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        if: github.event_name != 'pull_request'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build image
+        uses: docker/build-push-action@v7
+        with:
+          context: ${{ matrix.service }}
+          load: true                      # keep it locally for the scan
+          tags: ${{ steps.meta.outputs.registry }}/notes-${{ matrix.service }}:${{ steps.meta.outputs.tag }}
+          build-args: APP_VERSION=${{ steps.meta.outputs.tag }}
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+      - name: Trivy vulnerability scan
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ steps.meta.outputs.registry }}/notes-${{ matrix.service }}:${{ steps.meta.outputs.tag }}
+          severity: CRITICAL
+          ignore-unfixed: true            # fail only on critical CVEs that have a fix
+          exit-code: "1"
+      - name: Push image
+        if: github.event_name != 'pull_request'
+        run: |
+          IMG=${{ steps.meta.outputs.registry }}/notes-${{ matrix.service }}
+          docker push "$IMG:${{ steps.meta.outputs.tag }}"
+          if [ "${{ github.ref }}" = "refs/heads/main" ]; then
+            docker tag "$IMG:${{ steps.meta.outputs.tag }}" "$IMG:latest"
+            docker push "$IMG:latest"
+          fi
+
+  # ---------------------------------------------------------------- CD
+  deploy:
+    name: Deploy to Azure VM
+    needs: build
+    # Skipped until the infrastructure exists and VM_HOST is set (see docs).
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.VM_HOST != ''
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: http://${{ vars.VM_HOST }}
+    concurrency:
+      group: production
+      cancel-in-progress: false           # never interrupt a running deploy
+    permissions:
+      contents: read
+      packages: read
+    env:
+      VM: ${{ vars.VM_USER }}@${{ vars.VM_HOST }}
+      TAG: ${{ needs.build.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up SSH
+        run: |
+          install -m 700 -d ~/.ssh
+          echo "${{ secrets.SSH_PRIVATE_KEY }}" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan -H "${{ vars.VM_HOST }}" >> ~/.ssh/known_hosts
+      - name: Copy compose file and scripts
+        run: |
+          ssh "$VM" 'mkdir -p /opt/app/scripts /opt/app/backups'
+          scp deploy/docker-compose.yml "$VM":/opt/app/docker-compose.yml
+          scp deploy/scripts/*.sh "$VM":/opt/app/scripts/
+          ssh "$VM" 'chmod +x /opt/app/scripts/*.sh'
+      - name: Write .env from secrets
+        run: |
+          umask 077
+          cat > .env.deploy <<EOF
+          REGISTRY=${{ needs.build.outputs.registry }}
+          POSTGRES_USER=notes
+          POSTGRES_PASSWORD=${{ secrets.POSTGRES_PASSWORD }}
+          POSTGRES_DB=notes
+          AZURE_STORAGE_ACCOUNT=${{ secrets.AZURE_STORAGE_ACCOUNT }}
+          AZURE_STORAGE_KEY=${{ secrets.AZURE_STORAGE_KEY }}
+          AZURE_STORAGE_CONTAINER=pg-backups
+          BACKUP_KEEP_DAYS=7
+          EOF
+          sed -i 's/^ *//' .env.deploy
+          scp .env.deploy "$VM":/opt/app/.env
+          ssh "$VM" 'chmod 600 /opt/app/.env'
+      - name: Log the VM in to GHCR
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | ssh "$VM" 'docker login ghcr.io -u ${{ github.actor }} --password-stdin'
+      - name: Deploy (health-gated, auto-rollback on failure)
+        run: ssh "$VM" "/opt/app/scripts/deploy.sh $TAG"
+      - name: Install backup cron
+        run: ssh "$VM" '/opt/app/scripts/install-cron.sh'
+      - name: Public smoke test
+        run: |
+          curl -fsS --retry 5 --retry-delay 3 --retry-all-errors "http://${{ vars.VM_HOST }}/api/health"
+          curl -fsS "http://${{ vars.VM_HOST }}/" -o /dev/null
+      - name: Deploy log
+        if: always()
+        run: ssh "$VM" 'tail -n 20 /opt/app/deploy.log' || true
