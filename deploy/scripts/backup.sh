@@ -25,7 +25,7 @@ mv "$FILE.part" "$FILE"      # only complete dumps get the final name
 log "created $FILE ($(du -h "$FILE" | cut -f1))"
 
 if [[ -n "${AZURE_STORAGE_ACCOUNT:-}" && -n "${AZURE_STORAGE_KEY:-}" ]] && command -v az >/dev/null; then
-  az storage blob upload --only-show-errors \
+  az storage blob upload --only-show-errors --no-progress \
     --account-name "$AZURE_STORAGE_ACCOUNT" --account-key "$AZURE_STORAGE_KEY" \
     --container-name "${AZURE_STORAGE_CONTAINER:-pg-backups}" \
     --name "$(basename "$FILE")" --file "$FILE" --overwrite >/dev/null

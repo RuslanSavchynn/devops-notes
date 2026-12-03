@@ -18,7 +18,7 @@ if [[ "${1:-}" == "--from-blob" ]]; then
           --query "sort_by([?starts_with(name,'notes-')], &properties.lastModified)[-1].name" -o tsv)}"
   [[ -n "$NAME" ]] || { echo "no backups in blob container $CONTAINER"; exit 1; }
   mkdir -p backups
-  az storage blob download "${az_args[@]}" --container-name "$CONTAINER" \
+  az storage blob download "${az_args[@]}" --no-progress --container-name "$CONTAINER" \
     --name "$NAME" --file "backups/$NAME" >/dev/null
   FILE="backups/$NAME"
 else
