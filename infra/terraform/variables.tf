@@ -18,13 +18,13 @@ variable "project_name" {
 variable "location" {
   description = "Azure region. Azure for Students may only allow some regions."
   type        = string
-  default     = "westeurope"
+  default     = "swedencentral"
 }
 
 variable "vm_size" {
   description = "VM size."
   type        = string
-  default     = "Standard_B1s"
+  default     = "Standard_B2ts_v2"
 }
 
 variable "admin_username" {
