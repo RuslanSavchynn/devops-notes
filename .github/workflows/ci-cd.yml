@@ -57,6 +57,7 @@ jobs:
       tag: ${{ steps.meta.outputs.tag }}
       registry: ${{ steps.meta.outputs.registry }}
     strategy:
+      fail-fast: false            # one image failing must not cancel the other's build/scan
       matrix:
         service: [backend, frontend]
     steps:
